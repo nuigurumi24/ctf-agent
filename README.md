@@ -4,6 +4,58 @@ Autonomous CTF (Capture The Flag) solver that races multiple AI models against c
 
 Built by [Veria Labs](https://verialabs.com), founded by members of [.;,;.](https://ctftime.org/team/222911) (smiley), the [#1 US CTF team on CTFTime in 2024 and 2025](https://ctftime.org/stats/2024/US). We build AI agents that find and exploit real security vulnerabilities for large enterprises.
 
+## クイックスタート（日本語 / WSL環境）
+
+WSL環境上で、ローカルモードにて自律エージェントの動作確認を行う手順です。
+
+### 1. 事前準備
+1. **WSL環境の準備**: WSLを起動し、プロジェクトのルートディレクトリに移動します。
+
+2. **DockerとWSL of 連携**: WSL上で `docker ps` が通ることを確認します。権限エラーが発生する場合は、以下を実行してソケットファイルに権限を付与してください。
+   ```bash
+   sudo chmod 666 /var/run/docker.sock
+   ```
+3. **`uv`（パッケージマネージャー）のインストールと同期**:
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   source $HOME/.local/bin/env
+   uv sync
+   ```
+4. **サンドボックス用Dockerイメージのビルド**:
+   ```bash
+   docker build -f sandbox/Dockerfile.sandbox -t ctf-sandbox .
+   ```
+5. **APIキーの設定（2通りの方法）**:
+   利用するLLMのAPIキーを設定します。以下のいずれかの方法で行ってください。
+
+   * **方法1: `.env` ファイルに記述する（推奨・永続的）**
+     プロジェクトのルートに `.env` ファイルを作成し、使用するキーを入力します。
+     ```bash
+     cp .env.example .env
+     ```
+     `.env` ファイルを開き、キーを記述します。
+     （例: `GEMINI_API_KEY=AIzaSy...`, `OPENAI_API_KEY=sk-...`, `ANTHROPIC_API_KEY=sk-ant-...` 等）
+   
+   * **方法2: 実行時に直接コマンドラインから渡す（一時的）**
+     実行コマンドの前に直接環境変数を記述して渡します（詳細は次のステップを参照）。
+
+### 2. ローカルでのテスト実行方法
+ローカルに配置した問題（例: `challenges/test-easy`）に対して、特定のモデルを指定して実行します。APIキーの設定方法に合わせてコマンドを選択してください。
+
+* **方法1: `.env` ファイルを使用する場合**
+  ```bash
+  uv run ctf-solve --local --challenge challenges/test-easy --models google/gemini-3-flash-preview -v
+  ```
+
+* **方法2: コマンドラインで直接APIキーを渡す場合**
+  ```bash
+  GEMINI_API_KEY="あなたのAPIキー" uv run ctf-solve --local --challenge challenges/test-easy --models google/gemini-3-flash-preview -v
+  ```
+  *(※OpenAIの場合は `OPENAI_API_KEY="sk-..."`、Anthropicの場合は `ANTHROPIC_API_KEY="sk-..."` に置き換えてください)*
+* **注意点**: 
+  * スペースを含むディレクトリ名（例: `template copy`）を指定する場合は、`--challenge "challenges/template copy"` のようにダブルクォーテーションで囲んでください。
+  * エージェントは大量のAPIリクエストを連続で送信するため、無料枠（Free Tier）のAPIキーではすぐに **429（ RESOURCE_EXHAUSTED）** 等の制限エラーに達する場合があります。その際は有料プラン（従量課金設定）のキーを使用するか、別プロバイダのモデルへの切り替えを検討してください。
+
 ## Results
 
 | Competition | Challenges Solved | Result |

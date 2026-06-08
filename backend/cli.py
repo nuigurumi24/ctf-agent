@@ -36,6 +36,7 @@ def _setup_logging(verbose: bool = False) -> None:
 @click.option("--challenge", default=None, help="Solve a single challenge directory")
 @click.option("--challenges-dir", default="challenges", help="Directory for challenge files")
 @click.option("--no-submit", is_flag=True, help="Dry run — don't submit flags")
+@click.option("--local", is_flag=True, help="Local mode — read challenges from disk, do not submit to CTFd")
 @click.option("--coordinator-model", default=None, help="Model for coordinator (default: claude-opus-4-6)")
 @click.option("--coordinator", default="claude", type=click.Choice(["claude", "codex"]), help="Coordinator backend")
 @click.option("--max-challenges", default=10, type=int, help="Max challenges solved concurrently")
@@ -49,6 +50,7 @@ def main(
     challenge: str | None,
     challenges_dir: str,
     no_submit: bool,
+    local: bool,
     coordinator_model: str | None,
     coordinator: str,
     max_challenges: int,
@@ -67,11 +69,16 @@ def main(
     if ctfd_token:
         settings.ctfd_token = ctfd_token
     settings.max_concurrent_challenges = max_challenges
+    if local:
+        settings.local_mode = True
 
     model_specs = list(models) if models else list(DEFAULT_MODELS)
 
     console.print("[bold]CTF Agent v2[/bold]")
-    console.print(f"  CTFd: {settings.ctfd_url}")
+    if settings.local_mode:
+        console.print(f"  CTFd: {settings.ctfd_url} (Bypassed - Local Mode)")
+    else:
+        console.print(f"  CTFd: {settings.ctfd_url}")
     console.print(f"  Models: {', '.join(model_specs)}")
     console.print(f"  Image: {settings.sandbox_image}")
     console.print(f"  Max challenges: {max_challenges}")
@@ -115,6 +122,8 @@ async def _run_single(
         token=settings.ctfd_token,
         username=settings.ctfd_user,
         password=settings.ctfd_pass,
+        local_mode=settings.local_mode,
+        challenges_root=str(challenge_path.parent),
     )
     cost_tracker = CostTracker()
 

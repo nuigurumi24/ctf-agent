@@ -27,13 +27,22 @@ class CTFdClient:
     token: str = ""
     username: str = "admin"
     password: str = "admin"
+    local_mode: bool = False
+    challenges_root: str = "challenges"
 
     _client: httpx.AsyncClient | None = field(default=None, repr=False)
     _csrf_token: str = ""
     _logged_in: bool = False
     _challenge_ids: dict[str, int] = field(default_factory=dict)
 
+    def _slugify(self, name: str) -> str:
+        slug = re.sub(r'[<>:"/\\|?*.\x00-\x1f]', "", name.lower().strip())
+        slug = re.sub(r"[\s_]+", "-", slug)
+        return re.sub(r"-+", "-", slug).strip("-") or "challenge"
+
     async def _ensure_client(self) -> httpx.AsyncClient:
+        if self.local_mode:
+            return None  # type: ignore
         if self._client is None:
             # verify=False: CTFd instances often use self-signed certs or HTTP.
             # This is a CTF tool, not production infrastructure.
@@ -47,6 +56,8 @@ class CTFdClient:
         return self._client
 
     async def _ensure_logged_in(self) -> None:
+        if self.local_mode:
+            return
         if self._logged_in or self.token:
             return
         client = await self._ensure_client()
@@ -76,6 +87,8 @@ class CTFdClient:
         self._logged_in = True
 
     async def _get_csrf(self) -> str:
+        if self.local_mode:
+            return ""
         if self._csrf_token:
             return self._csrf_token
         client = await self._ensure_client()
@@ -93,6 +106,8 @@ class CTFdClient:
         return h
 
     async def _get(self, path: str) -> Any:
+        if self.local_mode:
+            return {}
         await self._ensure_logged_in()
         client = await self._ensure_client()
         resp = await client.get(f"/api/v1{path}", headers=self._base_headers())
@@ -100,6 +115,8 @@ class CTFdClient:
         return resp.json()
 
     async def _post(self, path: str, body: dict[str, Any]) -> Any:
+        if self.local_mode:
+            return {}
         await self._ensure_logged_in()
         client = await self._ensure_client()
         headers = self._base_headers()
@@ -124,11 +141,47 @@ class CTFdClient:
 
     async def fetch_challenge_stubs(self) -> list[dict[str, Any]]:
         """Fetch lightweight challenge list (no per-challenge detail fetch)."""
+        if self.local_mode:
+            from pathlib import Path
+            import yaml
+            stubs = []
+            root = Path(self.challenges_root)
+            if not root.exists():
+                return []
+            idx = 1
+            for d in sorted(root.iterdir()):
+                if d.is_dir():
+                    meta_path = d / "metadata.yml"
+                    if meta_path.exists():
+                        try:
+                            with open(meta_path, encoding="utf-8") as f:
+                                meta = yaml.safe_load(f) or {}
+                            name = meta.get("name", d.name)
+                            stubs.append({
+                                "id": meta.get("id", idx),
+                                "name": name,
+                                "category": meta.get("category", ""),
+                                "value": meta.get("value", 0),
+                                "type": "standard",
+                            })
+                            idx += 1
+                        except Exception as e:
+                            logger.warning(f"Failed to read metadata for stub in {d}: {e}")
+            return stubs
+
         data = await self._get("/challenges?per_page=500")
         return [ch for ch in data.get("data", []) if ch.get("type") != "hidden"]
 
     async def get_challenge_id(self, name: str) -> int:
         if name in self._challenge_ids:
+            return self._challenge_ids[name]
+
+        if self.local_mode:
+            stubs = await self.fetch_challenge_stubs()
+            for stub in stubs:
+                self._challenge_ids[stub["name"]] = stub["id"]
+            if name not in self._challenge_ids:
+                self._challenge_ids[name] = len(self._challenge_ids) + 1
             return self._challenge_ids[name]
 
         data = await self._get("/challenges?per_page=500")
@@ -140,6 +193,43 @@ class CTFdClient:
         return self._challenge_ids[name]
 
     async def submit_flag(self, challenge_name: str, flag: str) -> SubmitResult:
+        if self.local_mode:
+            from pathlib import Path
+            import yaml
+            root = Path(self.challenges_root)
+            target_dir = None
+            slug = self._slugify(challenge_name)
+            
+            if (root / slug).exists():
+                target_dir = root / slug
+            else:
+                for d in root.iterdir():
+                    if d.is_dir():
+                        meta_path = d / "metadata.yml"
+                        if meta_path.exists():
+                            try:
+                                with open(meta_path, encoding="utf-8") as f:
+                                    meta = yaml.safe_load(f) or {}
+                                if meta.get("name") == challenge_name:
+                                    target_dir = d
+                                    break
+                            except Exception:
+                                pass
+            
+            if not target_dir:
+                target_dir = root / slug
+                target_dir.mkdir(parents=True, exist_ok=True)
+                
+            flag_file = target_dir / "flag.txt"
+            flag_file.write_text(flag.strip(), encoding="utf-8")
+            logger.info(f"[Local Mode] Saved flag to {flag_file.resolve()}")
+            
+            return SubmitResult(
+                status="correct",
+                message="Flag saved to local file",
+                display=f'CORRECT (Local Mode) — flag "{flag}" saved to {flag_file.name}.'
+            )
+
         challenge_id = await self.get_challenge_id(challenge_name)
         resp = await self._post(
             "/challenges/attempt",
@@ -161,6 +251,38 @@ class CTFdClient:
         return SubmitResult("unknown", message, f"Unknown status: {status}")
 
     async def fetch_all_challenges(self) -> list[dict[str, Any]]:
+        if self.local_mode:
+            from pathlib import Path
+            import yaml
+            challenges = []
+            root = Path(self.challenges_root)
+            if not root.exists():
+                return []
+            idx = 1
+            for d in sorted(root.iterdir()):
+                if d.is_dir():
+                    meta_path = d / "metadata.yml"
+                    if meta_path.exists():
+                        try:
+                            with open(meta_path, encoding="utf-8") as f:
+                                meta = yaml.safe_load(f) or {}
+                            challenges.append({
+                                "id": meta.get("id", idx),
+                                "name": meta.get("name", d.name),
+                                "category": meta.get("category", ""),
+                                "description": meta.get("description", ""),
+                                "value": meta.get("value", 0),
+                                "connection_info": meta.get("connection_info", ""),
+                                "tags": meta.get("tags", []),
+                                "solves": meta.get("solves", 0),
+                                "hints": meta.get("hints", []),
+                                "files": [],
+                            })
+                            idx += 1
+                        except Exception as e:
+                            logger.warning(f"Failed to read metadata for challenge in {d}: {e}")
+            return challenges
+
         data = await self._get("/challenges?per_page=500")
         challenges = []
         for stub in data.get("data", []):
@@ -171,6 +293,30 @@ class CTFdClient:
         return challenges
 
     async def fetch_solved_names(self) -> set[str]:
+        if self.local_mode:
+            from pathlib import Path
+            solved = set()
+            root = Path(self.challenges_root)
+            if not root.exists():
+                return solved
+            for d in root.iterdir():
+                if d.is_dir():
+                    if (d / "flag.txt").exists():
+                        meta_path = d / "metadata.yml"
+                        name = None
+                        if meta_path.exists():
+                            try:
+                                import yaml
+                                with open(meta_path, encoding="utf-8") as f:
+                                    meta = yaml.safe_load(f) or {}
+                                name = meta.get("name")
+                            except Exception:
+                                pass
+                        if not name:
+                            name = d.name
+                        solved.add(name)
+            return solved
+
         try:
             me = await self._get("/users/me")
             user_data = me.get("data", {})
@@ -197,6 +343,14 @@ class CTFdClient:
 
         Returns the challenge directory path.
         """
+        if self.local_mode:
+            from pathlib import Path
+            name = challenge.get("name", f"challenge-{challenge['id']}")
+            slug = self._slugify(name)
+            ch_dir = Path(output_dir) / slug
+            ch_dir.mkdir(parents=True, exist_ok=True)
+            return str(ch_dir)
+
         from pathlib import Path
         from urllib.parse import urlparse
 

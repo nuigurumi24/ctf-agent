@@ -37,6 +37,8 @@ def build_deps(
         token=settings.ctfd_token,
         username=settings.ctfd_user,
         password=settings.ctfd_pass,
+        local_mode=settings.local_mode,
+        challenges_root=challenges_root,
     )
     cost_tracker = CostTracker()
     specs = model_specs or list(DEFAULT_MODELS)

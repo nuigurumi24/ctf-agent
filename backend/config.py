@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     ctfd_user: str = "admin"
     ctfd_pass: str = "admin"
     ctfd_token: str = ""
+    local_mode: bool = False
 
     # API Keys
     anthropic_api_key: str = ""

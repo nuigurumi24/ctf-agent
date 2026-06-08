@@ -89,13 +89,14 @@ class CTFdPoller:
             current_solved = await self.ctfd.fetch_solved_names()
 
             # Sanity check: if results look bogus compared to what we know, skip.
-            if self._known_challenges and len(current_names) < len(self._known_challenges) // 2:
-                logger.warning(f"Poll returned suspicious data ({len(current_names)} challenges vs {len(self._known_challenges)} known) — skipping")
-                return
-            # Don't let solved count regress (API might return empty on errors)
-            if self._known_solved and not current_solved:
-                logger.warning("Poll returned 0 solved (had %d) — skipping", len(self._known_solved))
-                return
+            if not self.ctfd.local_mode:
+                if self._known_challenges and len(current_names) < len(self._known_challenges) // 2:
+                    logger.warning(f"Poll returned suspicious data ({len(current_names)} challenges vs {len(self._known_challenges)} known) — skipping")
+                    return
+                # Don't let solved count regress (API might return empty on errors)
+                if self._known_solved and not current_solved:
+                    logger.warning("Poll returned 0 solved (had %d) — skipping", len(self._known_solved))
+                    return
 
             # Detect new challenges
             new_challenges = current_names - self._known_challenges
