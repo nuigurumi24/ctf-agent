@@ -9,6 +9,7 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from backend.config import Settings
 from backend.models import DEFAULT_MODELS
@@ -38,9 +39,18 @@ def _setup_logging(verbose: bool = False) -> None:
 @click.option("--no-submit", is_flag=True, help="Dry run — don't submit flags")
 @click.option("--local", is_flag=True, help="Local mode — read challenges from disk, do not submit to CTFd")
 @click.option("--coordinator-model", default=None, help="Model for coordinator (default: claude-opus-4-6)")
-@click.option("--coordinator", default="claude", type=click.Choice(["claude", "codex"]), help="Coordinator backend")
-@click.option("--max-challenges", default=10, type=int, help="Max challenges solved concurrently")
-@click.option("--msg-port", default=0, type=int, help="Operator message port (0 = auto)")
+@click.option("--coordinator", default="none", type=click.Choice(["none", "claude", "codex"]),
+              help="Coordinator backend (none = rule-based, no LLM cost)")
+@click.option("--max-challenges", default=None, type=int,
+              help="Max challenges solved concurrently (default: settings, 4)")
+@click.option("--msg-port", default=9400, type=int, help="Operator endpoint port (falls back to a free port)")
+@click.option("--submit-mode", default=None, type=click.Choice(["manual", "auto", "first_auto"]),
+              help="first_auto (default) = each model's 1st flag auto, 2nd+ via ctf-approve; "
+                   "manual = approve every flag; auto = submit all directly")
+@click.option("--budget", default=None, type=float, help="Total budget in USD (default: settings, 20)")
+@click.option("--budget-per-challenge", default=None, type=float,
+              help="Per-challenge budget in USD (default: settings, 0.8)")
+@click.option("--skip", "skip", multiple=True, help="Challenge name to never auto-spawn (repeatable)")
 @click.option("-v", "--verbose", is_flag=True, help="Verbose logging")
 def main(
     ctfd_url: str | None,
@@ -53,8 +63,12 @@ def main(
     local: bool,
     coordinator_model: str | None,
     coordinator: str,
-    max_challenges: int,
+    max_challenges: int | None,
     msg_port: int,
+    submit_mode: str | None,
+    budget: float | None,
+    budget_per_challenge: float | None,
+    skip: tuple[str, ...],
     verbose: bool,
 ) -> None:
     """CTF Agent — multi-model solver swarm.
@@ -68,9 +82,21 @@ def main(
         settings.ctfd_url = ctfd_url
     if ctfd_token:
         settings.ctfd_token = ctfd_token
-    settings.max_concurrent_challenges = max_challenges
+    if max_challenges is not None:
+        settings.max_concurrent_challenges = max_challenges
+    max_challenges = settings.max_concurrent_challenges
     if local:
         settings.local_mode = True
+    if submit_mode:
+        settings.submit_mode = submit_mode
+    elif settings.local_mode:
+        settings.submit_mode = "auto"  # local mode only writes flag.txt
+    if budget is not None:
+        settings.budget_total_usd = budget
+    if budget_per_challenge is not None:
+        settings.budget_per_challenge_usd = budget_per_challenge
+    if skip:
+        settings.skip_challenges = [*settings.skip_challenges, *skip]
 
     model_specs = list(models) if models else list(DEFAULT_MODELS)
 
@@ -82,10 +108,15 @@ def main(
     console.print(f"  Models: {', '.join(model_specs)}")
     console.print(f"  Image: {settings.sandbox_image}")
     console.print(f"  Max challenges: {max_challenges}")
+    console.print(
+        f"  Budget: ${settings.budget_total_usd:.2f} total / "
+        f"${settings.budget_per_challenge_usd:.2f} per challenge"
+    )
+    console.print(f"  Submit mode: {settings.submit_mode}" + ("  (DRY RUN)" if no_submit else ""))
     console.print()
 
     if challenge:
-        asyncio.run(_run_single(settings, challenge, model_specs, no_submit, max_challenges))
+        asyncio.run(_run_single(settings, challenge, model_specs, no_submit, max_challenges, msg_port))
     else:
         asyncio.run(_run_coordinator(settings, model_specs, challenges_dir, no_submit, coordinator_model, coordinator, max_challenges, msg_port))
 
@@ -96,8 +127,10 @@ async def _run_single(
     model_specs: list[str],
     no_submit: bool,
     max_challenges: int,
+    msg_port: int = 9400,
 ) -> None:
     """Run a single challenge with a swarm."""
+    from backend.agents.coordinator_loop import start_operator_server
     from backend.agents.swarm import ChallengeSwarm
     from backend.cost_tracker import CostTracker
     from backend.ctfd import CTFdClient
@@ -137,6 +170,10 @@ async def _run_single(
         no_submit=no_submit,
     )
 
+    operator_server = None
+    if settings.submit_mode in ("manual", "first_auto") and not no_submit:
+        operator_server = await start_operator_server(None, msg_port)
+
     try:
         result = await swarm.run()
         from backend.solver_base import FLAG_FOUND
@@ -150,6 +187,8 @@ async def _run_single(
             console.print(f"  {agent_name}: {cost_tracker.format_usage(agent_name)}")
         console.print(f"  [bold]Total: ${cost_tracker.total_cost_usd:.2f}[/bold]")
     finally:
+        if operator_server:
+            operator_server.close()
         await ctfd.close()
 
 
@@ -171,7 +210,16 @@ async def _run_coordinator(
     await cleanup_orphan_containers()
     console.print(f"[bold]Starting coordinator ({coordinator_backend}, Ctrl+C to stop)...[/bold]\n")
 
-    if coordinator_backend == "codex":
+    if coordinator_backend == "none":
+        from backend.agents.null_coordinator import run_null_coordinator
+        results = await run_null_coordinator(
+            settings=settings,
+            model_specs=model_specs,
+            challenges_root=challenges_dir,
+            no_submit=no_submit,
+            msg_port=msg_port,
+        )
+    elif coordinator_backend == "codex":
         from backend.agents.codex_coordinator import run_codex_coordinator
         results = await run_codex_coordinator(
             settings=settings,
@@ -198,30 +246,84 @@ async def _run_coordinator(
     console.print(f"\n[bold]Total cost: ${results.get('total_cost_usd', 0):.2f}[/bold]")
 
 
-@click.command()
-@click.argument("message")
-@click.option("--port", default=9400, type=int, help="Coordinator message port")
-@click.option("--host", default="127.0.0.1", help="Coordinator host")
-def msg(message: str, port: int, host: str) -> None:
-    """Send a message to the running coordinator."""
+def _operator_port(port: int | None) -> int:
+    if port:
+        return port
+    try:
+        return int(Path("logs/operator_port").read_text().strip())
+    except (OSError, ValueError):
+        return 9400
+
+
+def _operator_call(method: str, path: str, port: int | None, host: str, payload: dict | None = None) -> dict:
     import json
+    import urllib.error
     import urllib.request
 
-    body = json.dumps({"message": message}).encode()
+    data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
-        f"http://{host}:{port}/msg",
-        data=body,
+        f"http://{host}:{_operator_port(port)}{path}",
+        data=data,
         headers={"Content-Type": "application/json"},
-        method="POST",
+        method=method,
     )
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-            console.print(f"[green]Sent:[/green] {data.get('queued', message[:200])}")
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return json.loads(e.read() or b"{}")
     except Exception as e:
         console.print(f"[red]Failed:[/red] {e}")
-        console.print("Is the coordinator running?")
+        console.print("Is ctf-solve running?")
         sys.exit(1)
+
+
+@click.command()
+@click.argument("message")
+@click.option("--port", default=None, type=int, help="Operator port (default: logs/operator_port, else 9400)")
+@click.option("--host", default="127.0.0.1", help="Coordinator host")
+def msg(message: str, port: int | None, host: str) -> None:
+    """Send a message to the running coordinator."""
+    data = _operator_call("POST", "/msg", port, host, {"message": message})
+    if data.get("ok"):
+        console.print(f"[green]Sent:[/green] {data.get('queued', message[:200])}")
+    else:
+        console.print(f"[red]Error:[/red] {data.get('error')}")
+
+
+@click.command()
+@click.argument("candidate_id", required=False, type=int)
+@click.argument("decision", required=False, type=click.Choice(["submit", "correct", "reject"]))
+@click.argument("note", required=False, nargs=-1)
+@click.option("--port", default=None, type=int, help="Operator port (default: logs/operator_port, else 9400)")
+@click.option("--host", default="127.0.0.1")
+def approve(candidate_id: int | None, decision: str | None, note: tuple[str, ...], port: int | None, host: str) -> None:
+    """Review flag candidates (manual submit mode).
+
+    \b
+    ctf-approve                      list pending candidates
+    ctf-approve 3 submit             let the agent submit #3 to CTFd
+    ctf-approve 3 correct            you submitted #3 yourself and it was accepted
+    ctf-approve 3 reject [note...]   reject #3 (the note is passed to the solver)
+    """
+    if candidate_id is None or decision is None:
+        pending = _operator_call("GET", "/pending", port, host).get("pending", [])
+        if not pending:
+            console.print("No pending flag candidates.")
+            return
+        for c in pending:
+            console.print(
+                f"[bold]#{c['id']}[/bold] [cyan]{escape(c['challenge'])}[/cyan]  {escape(c['flag'])}"
+                f"  [dim]({escape(c['model'])}, waiting {c['waiting_s']}s)[/dim]"
+            )
+        return
+    data = _operator_call(
+        "POST", "/decide", port, host, {"id": candidate_id, "decision": decision, "note": " ".join(note)}
+    )
+    if data.get("result"):
+        console.print(data["result"], markup=False)
+    else:
+        console.print(f"Error: {data.get('error')}", style="red", markup=False)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,12 @@ class SolverDeps:
     submit_fn: SubmitFn | None = None  # Deduped flag submission via swarm
     no_submit: bool = False
     notify_coordinator: Callable[[str], Coroutine[Any, Any, None]] | None = None
+    settings: Any = None
+    # Cost accounting identity (matches CostTracker agent names)
+    agent_name: str = ""
+    model_id: str = ""
+    provider: str = ""
+    allow_webhook_site: bool = False
 
 
 @dataclass
@@ -45,7 +51,7 @@ class CoordinatorDeps:
     no_submit: bool = False
     max_concurrent_challenges: int = 10
 
-    msg_port: int = 0  # 0 = auto-pick free port
+    msg_port: int = 9400  # falls back to a free port if busy (written to logs/operator_port)
 
     # Runtime state
     coordinator_inbox: asyncio.Queue = field(default_factory=asyncio.Queue)
@@ -55,3 +61,5 @@ class CoordinatorDeps:
     results: dict[str, dict] = field(default_factory=dict)
     challenge_dirs: dict[str, str] = field(default_factory=dict)
     challenge_metas: dict[str, Any] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)  # name -> reason
+    attempted: set[str] = field(default_factory=set)  # swarms that already ran to completion

@@ -4,6 +4,57 @@ Autonomous CTF (Capture The Flag) solver that races multiple AI models against c
 
 Built by [Veria Labs](https://verialabs.com), founded by members of [.;,;.](https://ctftime.org/team/222911) (smiley), the [#1 US CTF team on CTFTime in 2024 and 2025](https://ctftime.org/stats/2024/US). We build AI agents that find and exploit real security vulnerabilities for large enterprises.
 
+## 防衛省サイバーコンテスト U-25 学生大会 向け運用(ブランチ `mod-student-ctf`)
+
+2026年11月29日(日)10:00〜18:00、オンライン / Jeopardy 形式 / OpenVPN 接続必須。このブランチは同大会向けに次の点を変更しています。
+
+| 項目 | 内容 |
+|---|---|
+| モデル | `anthropic/claude-haiku-5-5/medium`、`google/gemini-3-flash-preview`、`anthropic/claude-sonnet-5-5/medium`(`--models` で変更可) |
+| コーディネーター | 既定は `none`(LLM を使わない)。点数の低い問題から自動起動し、空きが出たら次の問題へ |
+| 予算 | 全体 $20 / 1問 $0.8 で強制停止(実行途中の費用も毎ツール呼び出しで集計) |
+| 提出 | 既定は **manual**。フラグ候補はオペレーターの承認なしに CTFd へ送られない |
+| 誤答 | 1問あたり全モデル合計 5 回で打ち止め。通信エラー・レート制限は誤答に数えず再提出可 |
+| スコープ | プロンプトで「接続情報のホスト以外を攻撃しない」「スコアサーバーに触れない」「DoS しない」を明示 |
+| 外部サービス | webhook.site ツールは既定で無効(問題内容の第三者開示を避けるため) |
+| VPN 設定を配る問題 | `.ovpn` を含む問題は自動でスキップ(手動で対応) |
+
+### 大会前の確認事項
+- **規約に AI 利用の明記はありません。** 「開催中に問題内容や解答を第三者に開示すること」は禁止されています。外部 LLM API に問題文を送ることがこれに当たらないか、事前に運営(mod2627contest_u-25@mssinc.jp)へ確認することを推奨します。
+- 運営からの参加要領メールで、提出回数制限・ヒント減点・禁止事項の追加を確認してください。
+
+### セットアップ(WSL)
+`/mnt/d/...` 上では起動に数分かかるため、**WSL のホーム以下に clone して使ってください。**
+```bash
+git clone <this repo> ~/ctf-agent && cd ~/ctf-agent && git switch mod-student-ctf
+uv sync
+docker build -f sandbox/Dockerfile.sandbox -t ctf-sandbox .
+cp .env.example .env   # CTFD_URL / CTFD_USER / CTFD_PASS / ANTHROPIC_API_KEY / GEMINI_API_KEY を記入
+sudo openvpn --config <運営配布の .ovpn>   # 別ターミナルで。コンテナは WSL の経路で問題サーバーへ届く
+```
+コンテナは最大で「問題数 × モデル数」(既定 4×3=12)個起動します。メモリが足りなければ `--max-challenges` を下げてください。
+
+### 当日の操作
+```bash
+# 1. ドライラン(提出しない)で接続とログインを確認
+uv run ctf-solve --no-submit --max-challenges 1 -v
+
+# 2. 本番(manual 提出)
+uv run ctf-solve --skip "Welcome" -v
+
+# 3. 別ターミナルでフラグ候補を確認・承認
+uv run ctf-approve                     # 承認待ち一覧
+uv run ctf-approve 3 submit            # エージェントに CTFd へ提出させる(結果がソルバーに返る)
+uv run ctf-approve 3 correct           # 自分でブラウザから提出して正解だった
+uv run ctf-approve 3 reject 形式が違う  # 却下(メモはソルバーに渡る)
+```
+候補が出ると端末にベルと `=== FLAG CANDIDATE #n ===` が表示され、`logs/candidates.jsonl` にも記録されます。承認待ちのソルバーは待機中で費用はかかりません(30分で期限切れ)。
+
+### 制限事項
+- `claude-sdk/*` と `codex/*` のソルバーは、実行途中の予算チェックが効きません(1ターン終了ごと)。このブランチの既定構成では使っていません。
+- Sonnet 5.5 は pwn などで安全分類器による拒否(refusal)を返すことがあります。拒否されたソルバーはエラー扱いで止まり、他のモデルが続行します(pydantic-ai がサーバー側 fallback の応答形式に未対応のため、fallback は無効)。
+- reCAPTCHA やブラウザ操作が必要な問題、外部からの接続を受ける問題(リバースシェル等)は手動対応が必要です。
+
 ## クイックスタート（日本語 / WSL環境）
 
 WSL環境上で、ローカルモードにて自律エージェントの動作確認を行う手順です。
@@ -131,7 +182,10 @@ uv run ctf-solve \
 ## Coordinator Backends
 
 ```bash
-# Claude SDK coordinator (default)
+# Rule-based coordinator, no LLM cost (default on this branch)
+uv run ctf-solve --coordinator none ...
+
+# Claude SDK coordinator
 uv run ctf-solve --coordinator claude ...
 
 # Codex coordinator (GPT-5.4 via JSON-RPC)

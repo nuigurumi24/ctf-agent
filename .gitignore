@@ -25,3 +25,12 @@ uv.lock
 workspace/
 codex-schema-*/
 .claude/scheduled_tasks.lock
+
+# Generated / throwaway
+# scratchpad/ = local diagnostic scripts (may contain local test creds)
+# writeups/   = auto-generated per-solve writeups
+scratchpad/
+writeups/
+*.err
+*.ndjson
+stderr.txt

@@ -16,7 +16,7 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36"
 
 @dataclass
 class SubmitResult:
-    status: str  # "correct" | "already_solved" | "incorrect" | "unknown"
+    status: str  # "correct" | "already_solved" | "incorrect" | "ratelimited" | "paused" | "forbidden" | "unknown"
     message: str
     display: str
 
@@ -231,10 +231,22 @@ class CTFdClient:
             )
 
         challenge_id = await self.get_challenge_id(challenge_name)
-        resp = await self._post(
-            "/challenges/attempt",
-            {"challenge_id": challenge_id, "submission": flag},
-        )
+        try:
+            resp = await self._post(
+                "/challenges/attempt",
+                {"challenge_id": challenge_id, "submission": flag},
+            )
+        except httpx.HTTPStatusError as e:
+            # CTFd answers 429 when too many wrong attempts were made recently,
+            # and 403 while the CTF is paused / not started / already over.
+            code = e.response.status_code
+            try:
+                body = e.response.json()
+                message = (body.get("data") or {}).get("message") or str(body.get("errors") or "")
+            except Exception:
+                message = e.response.text[:200]
+            status = {429: "ratelimited", 403: "forbidden"}.get(code, f"http_{code}")
+            return SubmitResult(status, message, f"{status.upper()} — {message}".strip())
         status = resp.get("data", {}).get("status", "unknown")
         message = resp.get("data", {}).get("message", "")
 
@@ -248,7 +260,24 @@ class CTFdClient:
             return SubmitResult(
                 "incorrect", message, f'INCORRECT — "{flag}" rejected. {message}'.strip()
             )
+        if status in ("ratelimited", "paused"):
+            return SubmitResult(status, message, f"{status.upper()} — {message}".strip())
         return SubmitResult("unknown", message, f"Unknown status: {status}")
+
+    async def fetch_challenge(self, name: str) -> dict[str, Any] | None:
+        """Fetch one challenge's detail by name (2 requests instead of N+1)."""
+        if self.local_mode:
+            return next((c for c in await self.fetch_all_challenges() if c.get("name") == name), None)
+        data = await self._get("/challenges?per_page=500")
+        stub = next(
+            (c for c in data.get("data", []) if c.get("name") == name and c.get("type") != "hidden"),
+            None,
+        )
+        if not stub:
+            return None
+        self._challenge_ids[stub["name"]] = stub["id"]
+        detail = await self._get(f"/challenges/{stub['id']}")
+        return detail.get("data")
 
     async def fetch_all_challenges(self) -> list[dict[str, Any]]:
         if self.local_mode:
@@ -291,6 +320,28 @@ class CTFdClient:
             detail = await self._get(f"/challenges/{stub['id']}")
             challenges.append(detail["data"])
         return challenges
+
+    async def auth_scope(self) -> dict:
+        """Describe whose solves count as 'solved' — team-wide vs individual.
+
+        fetch_solved_names() skips challenges solved by the team only when the
+        account has a team_id. If it doesn't (individual account), a teammate's
+        solve is invisible here, so this lets startup warn loudly instead of
+        silently scoping to the user's own solves.
+        """
+        if self.local_mode:
+            return {"mode": "local", "detail": "local mode (no CTFd solve detection)"}
+        try:
+            me = await self._get("/users/me")
+            d = me.get("data", {}) or {}
+            team_id = d.get("team_id")
+            if team_id:
+                return {"mode": "team", "team_id": team_id, "name": d.get("name"),
+                        "detail": f"team-wide (team_id={team_id})"}
+            return {"mode": "user", "user_id": d.get("id"), "name": d.get("name"),
+                    "detail": "INDIVIDUAL account — teammates' solves are NOT detected"}
+        except Exception as e:
+            return {"mode": "unknown", "detail": f"could not determine scope ({e})"}
 
     async def fetch_solved_names(self) -> set[str]:
         if self.local_mode:

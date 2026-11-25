@@ -23,6 +23,7 @@ class CTFdPoller:
     ctfd: CTFdClient
     interval_s: float = 5.0
 
+    stubs: dict[str, dict] = field(default_factory=dict)  # name -> latest stub (value, solves...)
     _known_challenges: set[str] = field(default_factory=set)
     _known_solved: set[str] = field(default_factory=set)
     _event_queue: asyncio.Queue[PollEvent] = field(default_factory=asyncio.Queue)
@@ -43,7 +44,8 @@ class CTFdPoller:
         """Initial fetch — just populate known state, no events."""
         try:
             stubs = await self.ctfd.fetch_challenge_stubs()
-            self._known_challenges = {ch["name"] for ch in stubs}
+            self.stubs = {ch["name"]: ch for ch in stubs}
+            self._known_challenges = set(self.stubs)
             self._known_solved = await self.ctfd.fetch_solved_names()
         except Exception as e:
             logger.warning("Initial poll error: %s", e)
@@ -86,6 +88,8 @@ class CTFdPoller:
         try:
             stubs = await self.ctfd.fetch_challenge_stubs()
             current_names = {ch["name"] for ch in stubs}
+            if stubs:
+                self.stubs = {ch["name"]: ch for ch in stubs}
             current_solved = await self.ctfd.fetch_solved_names()
 
             # Sanity check: if results look bogus compared to what we know, skip.

@@ -83,6 +83,8 @@ class DockerSandbox:
     challenge_dir: str
     memory_limit: str = "16g"
     workspace_dir: str = ""
+    extra_binds: list[str] = field(default_factory=list)  # extra host:container[:mode] mounts
+    env: dict[str, str] = field(default_factory=dict)      # container environment variables
     _container: Any = field(default=None, repr=False)
     _docker: Any = field(default=None, repr=False)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -122,6 +124,7 @@ class DockerSandbox:
                 binds.append(f"{distfiles}:/challenge/distfiles:ro")
             if Path(meta_yml).exists():
                 binds.append(f"{meta_yml}:/challenge/metadata.yml:ro")
+            binds.extend(self.extra_binds)
 
             config = {
                 "Image": self.image,
@@ -139,6 +142,8 @@ class DockerSandbox:
                     "NanoCpus": int(2 * 1e9),
                 },
             }
+            if self.env:
+                config["Env"] = [f"{k}={v}" for k, v in self.env.items()]
 
             self._container = await self._docker.containers.create(config)
             await self._container.start()

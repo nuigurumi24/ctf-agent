@@ -37,7 +37,27 @@ async def do_get_solve_status(deps: CoordinatorDeps) -> str:
     return json.dumps({"solved": sorted(solved), "active_swarms": swarm_status}, indent=2)
 
 
+def skip_reason(deps: CoordinatorDeps, challenge_name: str, ch_dir: str | None) -> str | None:
+    """Challenges the agent must not touch automatically."""
+    skip = {s.strip().lower() for s in (getattr(deps.settings, "skip_challenges", None) or [])}
+    if challenge_name.lower() in skip:
+        return "listed in --skip"
+    if ch_dir:
+        dist = Path(ch_dir) / "distfiles"
+        if dist.is_dir() and any(
+            f.suffix.lower() == ".ovpn" or ("vpn" in f.name.lower() and f.suffix.lower() in (".conf", ".zip"))
+            for f in dist.iterdir()
+        ):
+            return "distributes a VPN config (handle manually)"
+    return None
+
+
 async def do_spawn_swarm(deps: CoordinatorDeps, challenge_name: str) -> str:
+    from backend.budget import total_budget_exhausted
+    if total_budget_exhausted(deps.cost_tracker, deps.settings):
+        return f"Total budget exhausted (${deps.cost_tracker.total_cost_usd:.2f}) — not spawning."
+    if challenge_name in deps.skipped:
+        return f"Skipped {challenge_name}: {deps.skipped[challenge_name]}"
     # Retire ALL finished swarms before checking capacity
     finished = [
         name for name, swarm in deps.swarms.items()
@@ -57,14 +77,19 @@ async def do_spawn_swarm(deps: CoordinatorDeps, challenge_name: str) -> str:
 
     # Auto-pull challenge if needed
     if challenge_name not in deps.challenge_dirs:
-        challenges = await deps.ctfd.fetch_all_challenges()
-        ch_data = next((c for c in challenges if c.get("name") == challenge_name), None)
+        ch_data = await deps.ctfd.fetch_challenge(challenge_name)
         if not ch_data:
             return f"Challenge '{challenge_name}' not found on CTFd"
         output_dir = str(Path(deps.challenges_root))
         ch_dir = await deps.ctfd.pull_challenge(ch_data, output_dir)
         deps.challenge_dirs[challenge_name] = ch_dir
         deps.challenge_metas[challenge_name] = ChallengeMeta.from_yaml(Path(ch_dir) / "metadata.yml")
+
+    reason = skip_reason(deps, challenge_name, deps.challenge_dirs.get(challenge_name))
+    if reason:
+        deps.skipped[challenge_name] = reason
+        logger.warning(f"Skipping {challenge_name}: {reason}")
+        return f"Skipped {challenge_name}: {reason}"
 
     from backend.agents.swarm import ChallengeSwarm
 
@@ -104,6 +129,13 @@ async def do_check_swarm_status(deps: CoordinatorDeps, challenge_name: str) -> s
 async def do_submit_flag(deps: CoordinatorDeps, challenge_name: str, flag: str) -> str:
     if deps.no_submit:
         return f'DRY RUN — would submit "{flag.strip()}" for {challenge_name}'
+    # Always go through the swarm's gate (dedup, wrong-answer cap, operator approval)
+    swarm = deps.swarms.get(challenge_name)
+    if swarm:
+        display, _ = await swarm.try_submit_flag(flag, "coordinator")
+        return display
+    if getattr(deps.settings, "submit_mode", "manual") == "manual":
+        return "Manual submit mode: spawn a swarm for this challenge; its solvers' candidates go to the operator."
     try:
         result = await deps.ctfd.submit_flag(challenge_name, flag)
         return result.display

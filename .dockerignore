@@ -1,0 +1,5 @@
+# ctf-sandbox build only needs sandbox/ (Dockerfile.sandbox COPYs sandbox/sandbox-tools.txt).
+# Exclude everything else so the build context stays tiny (keeps the heavy image
+# build off the DrvFs /mnt/d slow path and well under memory pressure).
+*
+!sandbox/

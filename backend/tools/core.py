@@ -88,20 +88,16 @@ async def do_submit_flag(ctfd, challenge_name: str, flag: str) -> tuple[str, boo
 
 
 def _is_internal_url(url: str) -> bool:
+    """Block the host machine itself and cloud metadata.
+
+    RFC1918 ranges are allowed: contest problem servers are reached over the
+    contest VPN and usually live on private addresses.
+    """
     from urllib.parse import urlparse
     host = urlparse(url).hostname or ""
-    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"):
         return True
-    if host.startswith("169.254.") or host.startswith("10.") or host.startswith("192.168."):
-        return True
-    if host.startswith("172."):
-        try:
-            second_octet = int(host.split(".")[1])
-            if 16 <= second_octet <= 31:
-                return True
-        except (ValueError, IndexError):
-            pass
-    return False
+    return host.startswith(("127.", "169.254."))
 
 
 async def do_web_fetch(url: str, method: str = "GET", body: str = "") -> str:

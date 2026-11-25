@@ -14,6 +14,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 
+from backend.budget import BudgetExceededError, budget_violation
 from backend.cost_tracker import CostTracker
 from backend.ctfd import CTFdClient
 from backend.deps import SolverDeps
@@ -28,7 +29,15 @@ from backend.models import (
 from backend.output_types import FlagFound
 from backend.prompts import ChallengeMeta, build_prompt, list_distfiles
 from backend.sandbox import DockerSandbox
-from backend.solver_base import CANCELLED, CORRECT_MARKERS, ERROR, FLAG_FOUND, GAVE_UP, SolverResult
+from backend.solver_base import (
+    BUDGET_EXHAUSTED,
+    CANCELLED,
+    CORRECT_MARKERS,
+    ERROR,
+    FLAG_FOUND,
+    GAVE_UP,
+    SolverResult,
+)
 from backend.tools.flag import submit_flag
 from backend.tools.sandbox import (
     bash,
@@ -62,6 +71,15 @@ class TracingToolset(WrapperToolset[SolverDeps]):
         step = self.step_counter[0]
 
         self.tracer.tool_call(name, tool_args, step)
+
+        # Budget guard: account for this run's in-flight usage, abort if over a cap
+        deps = ctx.deps
+        if deps.cost_tracker is not None and deps.agent_name:
+            deps.cost_tracker.set_live(deps.agent_name, ctx.usage, deps.model_id, deps.provider)
+            reason = budget_violation(deps.cost_tracker, deps.settings, deps.challenge_name)
+            if reason:
+                self.tracer.event("budget_exhausted", reason=reason, step=step)
+                raise BudgetExceededError(reason)
 
         # Loop detection
         loop_status = self.loop_detector.check(name, tool_args)
@@ -97,7 +115,9 @@ class TracingToolset(WrapperToolset[SolverDeps]):
 def _build_toolset(deps: SolverDeps) -> FunctionToolset[SolverDeps]:
     """Build the raw toolset for a solver agent."""
     tools = [bash, read_file, write_file, list_files, submit_flag, web_fetch,
-             webhook_create, webhook_get_requests, check_findings, notify_coordinator]
+             check_findings, notify_coordinator]
+    if deps.allow_webhook_site:
+        tools += [webhook_create, webhook_get_requests]
     if deps.use_vision:
         tools.append(view_image)
     return FunctionToolset(tools=tools, max_retries=4)
@@ -142,6 +162,11 @@ class Solver:
             workspace_dir="",
             use_vision=self.use_vision,
             cost_tracker=cost_tracker,
+            settings=settings,
+            agent_name=f"{meta.name}/{self.model_id}",
+            model_id=self.model_id,
+            provider=provider_from_spec(model_spec),
+            allow_webhook_site=bool(getattr(settings, "allow_webhook_site", False)),
         )
         self.loop_detector = LoopDetector()
         self.tracer = SolverTracer(meta.name, self.model_id)
@@ -167,6 +192,7 @@ class Solver:
             self.meta,
             distfile_names,
             container_arch=container_arch,
+            has_webhook=self.deps.allow_webhook_site,
         )
 
         model = resolve_model(self.model_spec, self.settings)
@@ -199,6 +225,11 @@ class Solver:
 
         t0 = time.monotonic()
         steps_before = self._step_count[0]
+
+        reason = budget_violation(self.cost_tracker, self.settings, self.meta.name)
+        if reason:
+            self._findings = f"Stopped: {reason}"
+            return self._result(BUDGET_EXHAUSTED)
 
         try:
             from pydantic_ai.usage import UsageLimits
@@ -257,8 +288,19 @@ class Solver:
             return self._result(GAVE_UP)
 
         except asyncio.CancelledError:
+            self.cost_tracker.commit_live(self.agent_name, self.model_id, provider_from_spec(self.model_spec))
             return self._result(CANCELLED)
+        except BudgetExceededError as e:
+            self.cost_tracker.commit_live(self.agent_name, self.model_id, provider_from_spec(self.model_spec))
+            logger.warning(f"[{self.agent_name}] {e}")
+            self._findings = f"Stopped: {e}"
+            return self._result(BUDGET_EXHAUSTED)
         except Exception as e:
+            self.cost_tracker.commit_live(self.agent_name, self.model_id, provider_from_spec(self.model_spec))
+            # Parallel tool calls may wrap BudgetExceededError in an ExceptionGroup
+            if isinstance(e, BaseExceptionGroup) and e.subgroup(BudgetExceededError):
+                self._findings = "Stopped: budget exhausted"
+                return self._result(BUDGET_EXHAUSTED)
             logger.error(f"[{self.agent_name}] Error: {e}", exc_info=True)
             self._findings = f"Error: {e}"
             self.tracer.event("error", error=str(e))

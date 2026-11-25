@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 # Provider ID mapping for genai-prices
 PROVIDER_MAP: dict[str, str] = {
+    "anthropic": "anthropic",
     "bedrock": "anthropic",
     "claude-sdk": "anthropic",
     "azure": "openai",
@@ -22,7 +23,12 @@ PROVIDER_MAP: dict[str, str] = {
 }
 
 # Fallback pricing for models not in genai-prices (per 1M tokens, USD)
+# Used when genai-prices doesn't know a model; when both are known, the higher
+# estimate wins so the budget errs on the safe side.
 FALLBACK_PRICING: dict[str, dict[str, float]] = {
+    "claude-sonnet-5-5": {"input": 2.00, "cached_input": 0.10, "output": 10.00},
+    "claude-haiku-5-5": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
+    "claude-opus-5-5": {"input": 4.00, "cached_input": 0.20, "output": 20.00},
     "us.anthropic.claude-opus-4-6-v1": {
         "input": 5.00,
         "cached_input": 0.50,
@@ -54,9 +60,9 @@ FALLBACK_PRICING: dict[str, dict[str, float]] = {
         "output": 2.00,
     },
     "gemini-3-flash-preview": {
-        "input": 0.15,
-        "cached_input": 0.02,
-        "output": 0.60,
+        "input": 0.50,
+        "cached_input": 0.05,
+        "output": 3.00,
     },
 }
 
@@ -72,6 +78,8 @@ def _calc_fallback_cost(usage: RunUsage, model: str) -> float | None:
     return (
         (uncached * input_rate) / 1_000_000
         + (usage.cache_read_tokens * cached_rate) / 1_000_000
+        # cache writes cost 1.25x base input; the base part is already in `uncached`
+        + (usage.cache_write_tokens * input_rate * 0.25) / 1_000_000
         + (usage.output_tokens * output_rate) / 1_000_000
     )
 
@@ -83,15 +91,19 @@ def calc_cost(usage: RunUsage, model_name: str, provider_spec: str = "") -> floa
 
     provider_id = PROVIDER_MAP.get(provider_spec, "unknown")
 
+    estimates: list[float] = []
     try:
         price = calc_price(usage, model_name, provider_id=provider_id)
-        return float(price.total_price)
+        estimates.append(float(price.total_price))
     except Exception:
         pass
 
     fallback = _calc_fallback_cost(usage, model_name)
     if fallback is not None:
-        return fallback
+        estimates.append(fallback)
+
+    if estimates:
+        return max(estimates)
 
     logger.warning(f"Could not calculate cost for {model_name}")
     return 0.0
@@ -125,6 +137,31 @@ class AgentUsage:
 @dataclass
 class CostTracker:
     by_agent: dict[str, AgentUsage] = field(default_factory=dict)
+    # In-flight cost of runs that haven't finished yet (agent_name -> USD).
+    # Pydantic AI only reports usage when a run ends, so solvers update this
+    # on every tool call to keep budget checks accurate mid-run.
+    live: dict[str, float] = field(default_factory=dict)
+
+    def set_live(self, agent_name: str, usage: RunUsage, model_name: str, provider_spec: str = "") -> float:
+        cost = calc_cost(usage, model_name, provider_spec)
+        self.live[agent_name] = cost
+        return cost
+
+    def commit_live(self, agent_name: str, model_name: str = "", provider_spec: str = "") -> None:
+        """Fold an aborted run's in-flight cost into the permanent record."""
+        cost = self.live.pop(agent_name, 0.0)
+        if not cost:
+            return
+        agent = self.by_agent.setdefault(
+            agent_name, AgentUsage(model_name=model_name, provider_spec=provider_spec)
+        )
+        agent.cost_usd += cost
+
+    def cost_for_challenge(self, challenge_name: str) -> float:
+        prefix = f"{challenge_name}/"
+        recorded = sum(a.cost_usd for n, a in self.by_agent.items() if n.startswith(prefix))
+        in_flight = sum(c for n, c in self.live.items() if n.startswith(prefix))
+        return recorded + in_flight
 
     def record_tokens(
         self,
@@ -159,6 +196,7 @@ class CostTracker:
                 model_name=model_name, provider_spec=provider_spec
             )
 
+        self.live.pop(agent_name, None)
         agent = self.by_agent[agent_name]
         agent.usage += usage
         agent.duration_seconds += duration_seconds
@@ -173,7 +211,7 @@ class CostTracker:
 
     @property
     def total_cost_usd(self) -> float:
-        return sum(a.cost_usd for a in self.by_agent.values())
+        return sum(a.cost_usd for a in self.by_agent.values()) + sum(self.live.values())
 
     @property
     def total_tokens(self) -> int:

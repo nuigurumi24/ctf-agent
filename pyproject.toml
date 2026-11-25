@@ -20,6 +20,7 @@ dependencies = [
 [project.scripts]
 ctf-solve = "backend.cli:main"
 ctf-msg = "backend.cli:msg"
+ctf-approve = "backend.cli:approve"
 
 [build-system]
 requires = ["hatchling"]
@@ -55,3 +56,7 @@ unresolved-import = "ignore"
 
 [tool.ty.environment]
 python-version = "3.14"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
