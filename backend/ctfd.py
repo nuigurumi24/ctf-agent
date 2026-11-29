@@ -374,7 +374,8 @@ class CTFdClient:
             # Use team solves if on a team, otherwise user solves
             team_id = user_data.get("team_id")
             if team_id:
-                solves = await self._get(f"/teams/{team_id}/solves")
+                # /teams/me works even when the CTFd hides /teams/{id} (404)
+                solves = await self._get("/teams/me/solves")
             else:
                 user_id = user_data.get("id")
                 if not user_id:

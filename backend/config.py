@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     sandbox_image: str = "ctf-sandbox"
     max_concurrent_challenges: int = 4
     container_memory_limit: str = "4g"
+    sandbox_dns: list[str] = []  # DNS servers for sandbox containers (e.g. the VPN's)
 
     # Antigravity CLI (agy/* solver): one headless turn runs agy inside the
     # sandbox. Timeout per turn; mount host CA certs only if the image lacks them.

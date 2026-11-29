@@ -144,6 +144,11 @@ class DockerSandbox:
             }
             if self.env:
                 config["Env"] = [f"{k}={v}" for k, v in self.env.items()]
+            # Contest hostnames (*.ctfd.contest) only resolve via the VPN's DNS,
+            # which WSL does not pick up from the OpenVPN push.
+            from backend.config import Settings
+            if dns := Settings().sandbox_dns:
+                config["HostConfig"]["Dns"] = dns
 
             self._container = await self._docker.containers.create(config)
             await self._container.start()
