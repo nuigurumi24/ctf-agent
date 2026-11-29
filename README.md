@@ -6,6 +6,13 @@ Built by [Veria Labs](https://verialabs.com), founded by members of [.;,;.](http
 
 > **知見の蓄積は [`KNOWLEDGE.md`](KNOWLEDGE.md) へ** — 大会を跨いで再利用できるテクニック・つまずき・プロセス教訓。`writeups/`(解けた問題ごとの自動記録)とは別物。
 
+## ブランチ運用
+
+- **`main` = 知識蓄積のトランク**。`KNOWLEDGE.md` と、どの大会でも効く汎用の改善・バグ修正だけを置く。大会固有の設定(モデル構成・接続URL・skipルール等)は置かない。
+- **大会ごとに `main` からブランチを切る**: `git switch main && git switch -c <大会名>`(例: `mod-student-ctf`)。大会固有の変更はそのブランチに閉じる。
+- **大会後、`main` へ戻すのは「再利用できる学び(`KNOWLEDGE.md` 更新)と汎用バグ修正」だけ**。大会固有のコミットは main にマージしない(必要なコミットだけ cherry-pick、または `KNOWLEDGE.md` に要点を転記)。
+- 解けた/解けなかった直後に、再利用できる学びを1〜2行 `KNOWLEDGE.md` に足すのを習慣に。
+
 ## 防衛省サイバーコンテスト U-25 学生大会 向け運用(ブランチ `mod-student-ctf`)
 
 2026年11月29日(日)10:00〜18:00、オンライン / Jeopardy 形式 / OpenVPN 接続必須。このブランチは同大会向けに次の点を変更しています。
