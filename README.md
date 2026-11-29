@@ -4,6 +4,8 @@ Autonomous CTF (Capture The Flag) solver that races multiple AI models against c
 
 Built by [Veria Labs](https://verialabs.com), founded by members of [.;,;.](https://ctftime.org/team/222911) (smiley), the [#1 US CTF team on CTFTime in 2024 and 2025](https://ctftime.org/stats/2024/US). We build AI agents that find and exploit real security vulnerabilities for large enterprises.
 
+> **知見の蓄積は [`KNOWLEDGE.md`](KNOWLEDGE.md) へ** — 大会を跨いで再利用できるテクニック・つまずき・プロセス教訓。`writeups/`(解けた問題ごとの自動記録)とは別物。
+
 ## 防衛省サイバーコンテスト U-25 学生大会 向け運用(ブランチ `mod-student-ctf`)
 
 2026年11月29日(日)10:00〜18:00、オンライン / Jeopardy 形式 / OpenVPN 接続必須。このブランチは同大会向けに次の点を変更しています。
